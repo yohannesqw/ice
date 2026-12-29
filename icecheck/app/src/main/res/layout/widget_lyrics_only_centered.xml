@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lyrics-only widget (centered): lyric
+     lines only - no title, artist, artwork, controls or branding. Five
+     slots (w_lo_line_0..4); the renderer shows 1-5 around slot 2, the
+     active line. Bold/regular are separate layouts because RemoteViews
+     cannot change a TextView typeface at runtime. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/w_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+    <ImageView
+        android:id="@+id/w_bg"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@null"
+        android:scaleType="fitXY" />
+    <LinearLayout
+        android:id="@+id/w_lyrics_area"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="18dp">
+        <TextView
+            android:id="@+id/w_lo_line_0"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:maxLines="2"
+            android:text=""
+            android:textColor="#B3B3B3"
+            android:textSize="19sp"
+            android:visibility="gone" />
+        <TextView
+            android:id="@+id/w_lo_line_1"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:maxLines="2"
+            android:text="previous line"
+            android:textColor="#B3B3B3"
+            android:textSize="19sp" />
+        <TextView
+            android:id="@+id/w_lo_line_2"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:maxLines="3"
+            android:text="Current lyric line"
+            android:textColor="#FFFFFF"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+        <TextView
+            android:id="@+id/w_lo_line_3"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:maxLines="2"
+            android:text="next line"
+            android:textColor="#B3B3B3"
+            android:textSize="19sp" />
+        <TextView
+            android:id="@+id/w_lo_line_4"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:maxLines="2"
+            android:text=""
+            android:textColor="#B3B3B3"
+            android:textSize="19sp"
+            android:visibility="gone" />
+    </LinearLayout>
+</FrameLayout>
