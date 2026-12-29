@@ -30,13 +30,24 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Verify project directory
+        working-directory: ./icecheck
+        run: |
+          ls -la
+          test -f settings.gradle.kts
+
       - name: Build debug APK
+        working-directory: ./icecheck
         run: gradle --no-daemon clean assembleDebug
+
+      - name: Run unit tests
+        working-directory: ./icecheck
+        run: gradle --no-daemon testDebugUnitTest
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: ICE-APK
-          path: app/build/outputs/apk/debug/*.apk
+          path: icecheck/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
