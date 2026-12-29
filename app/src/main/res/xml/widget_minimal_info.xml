@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="150dp"
+    android:minHeight="60dp"
+    android:targetCellWidth="3"
+    android:targetCellHeight="1"
+    android:maxResizeWidth="520dp"
+    android:maxResizeHeight="420dp"
+    android:updatePeriodMillis="0"
+    android:initialLayout="@layout/widget_minimal"
+    android:previewLayout="@layout/widget_minimal"
+    android:description="@string/widget_desc_minimal"
+    android:configure="com.pro.ice.WidgetConfigActivity"
+    android:widgetFeatures="reconfigurable"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen" />

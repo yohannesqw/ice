@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- ICE Wrapped share cards and statistics exports only. -->
+    <cache-path name="wrapped" path="wrapped/" />
+</paths>
