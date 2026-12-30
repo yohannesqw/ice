@@ -1,6 +1,11 @@
 package com.pro.ice
 
 import android.Manifest
+import android.app.Activity
+import android.app.PictureInPictureParams
+import android.content.Context.AUDIO_SERVICE
+import android.media.AudioManager
+import android.util.Rational
 import android.graphics.Bitmap
 import android.util.Size
 import android.content.Context
@@ -13,6 +18,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +36,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,9 +59,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.TrackSelectionDialogBuilder
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
@@ -129,6 +142,17 @@ object VideoPlaybackManager {
         context.getSharedPreferences("ice_video_positions", Context.MODE_PRIVATE)
             .edit().putLong(uri.toString(), position.coerceAtLeast(0L)).apply()
     }
+
+    fun recordHistory(context: Context, uri: Uri) {
+        val prefs = context.getSharedPreferences("ice_video_positions", Context.MODE_PRIVATE)
+        val next = (listOf(uri.toString()) + prefs.getString("history", "").orEmpty()
+            .split("\n").filter { it.isNotBlank() && it != uri.toString() }).take(40)
+        prefs.edit().putString("history", next.joinToString("\n")).apply()
+    }
+
+    fun history(context: Context): List<String> = context
+        .getSharedPreferences("ice_video_positions", Context.MODE_PRIVATE)
+        .getString("history", "").orEmpty().split("\n").filter { it.isNotBlank() }
 }
 
 private fun videoPermission(): String =
@@ -187,6 +211,31 @@ fun VideoLibraryScreen() {
     var message by remember { mutableStateOf<String?>(null) }
     var playbackSpeed by remember { mutableStateOf(1f) }
     var resizeMode by remember { mutableStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
+    var fullScreen by remember { mutableStateOf(false) }
+    var subtitleUri by remember { mutableStateOf<Uri?>(null) }
+    var gestureHint by remember { mutableStateOf<String?>(null) }
+    val activity = context as? Activity
+    val player = remember { ExoPlayer.Builder(context).build() }
+    val subtitlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            subtitleUri = uri
+            val subtitle = MediaItem.SubtitleConfiguration.Builder(uri)
+                .setMimeType(if (uri.toString().substringBefore('?').endsWith(".vtt", true)) MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP)
+                .setLanguage("und")
+                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                .build()
+            selected?.let { video ->
+                val subtitleItem = MediaItem.Builder().setUri(video.uri)
+                    .setSubtitleConfigurations(listOf(subtitle)).build()
+                player.setMediaItem(subtitleItem)
+                player.prepare()
+                val resume = VideoPlaybackManager.resumePosition(context, video.uri)
+                if (resume > 0L && resume < video.durationMs) player.seekTo(resume)
+                player.playWhenReady = true
+            }
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -219,8 +268,19 @@ fun VideoLibraryScreen() {
         if (permissionGranted) refresh()
     }
 
-    val player = remember { ExoPlayer.Builder(context).build() }
     val latestSelected by rememberUpdatedState(selected)
+    val latestVideos by rememberUpdatedState(videos)
+    DisposableEffect(player) {
+        val listener = object : androidx.media3.common.Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val uri = mediaItem?.localConfiguration?.uri ?: return
+                selected = latestVideos.firstOrNull { it.uri == uri } ?: latestSelected
+                VideoPlaybackManager.recordHistory(context, uri)
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
     LaunchedEffect(selected, player) {
         val active = selected ?: return@LaunchedEffect
         while (true) {
@@ -270,22 +330,80 @@ fun VideoLibraryScreen() {
 
         selected?.let { video ->
             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            this.player = player
-                            useController = true
-                            controllerAutoShow = true
-                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                if (!fullScreen) {
+                    Box(
+                        Modifier.fillMaxWidth().height(235.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .pointerInput(player, video.uri) {
+                                var startX = 0f
+                                detectTapGestures(onDoubleTap = { point ->
+                                    val jump = if (point.x < size.width / 2f) -10_000L else 10_000L
+                                    player.seekTo((player.currentPosition + jump).coerceIn(0L, player.duration.coerceAtLeast(0L)))
+                                    gestureHint = if (jump < 0) "−10 seconds" else "+10 seconds"
+                                })
+                            }
+                            .pointerInput(player, video.uri) {
+                                var startX = 0f
+                                detectDragGestures(
+                                    onDragStart = { startX = it.x },
+                                    onDragEnd = { gestureHint = null },
+                                    onDragCancel = { gestureHint = null },
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        if (kotlin.math.abs(amount.x) > kotlin.math.abs(amount.y)) {
+                                            val duration = player.duration.takeIf { it > 0L } ?: video.durationMs
+                                            player.seekTo((player.currentPosition + (amount.x * 140).toLong()).coerceIn(0L, duration))
+                                            gestureHint = "Seek · ${player.currentPosition / 1000}s"
+                                        } else if (startX < size.width / 2f) {
+                                            val window = activity?.window
+                                            if (window != null) {
+                                                val attrs = window.attributes
+                                                attrs.screenBrightness = (if (attrs.screenBrightness < 0f) 0.5f else attrs.screenBrightness) - amount.y / 700f
+                                                attrs.screenBrightness = attrs.screenBrightness.coerceIn(0.05f, 1f)
+                                                window.attributes = attrs
+                                            }
+                                            gestureHint = "Brightness"
+                                        } else {
+                                            val audio = context.getSystemService(AUDIO_SERVICE) as AudioManager
+                                            val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                                            val current = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                            audio.setStreamVolume(AudioManager.STREAM_MUSIC, (current - (amount.y / 90f).toInt()).coerceIn(0, max), 0)
+                                            gestureHint = "Volume"
+                                        }
+                                    }
+                                )
+                            }
+                    ) {
+                        AndroidView(
+                            factory = { ctx -> PlayerView(ctx).apply {
+                                this.player = player
+                                useController = true
+                                controllerAutoShow = true
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            } },
+                            update = { it.player = player; it.resizeMode = resizeMode },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        gestureHint?.let { hint ->
+                            Text(hint, color = Color.White, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(12.dp))
+                                    .background(Color.Black.copy(alpha = 0.65f)).padding(horizontal = 14.dp, vertical = 9.dp))
                         }
-                    },
-                    update = {
-                        it.player = player
-                        it.resizeMode = resizeMode
-                    },
-                    modifier = Modifier.fillMaxWidth().height(235.dp)
-                        .clip(RoundedCornerShape(22.dp))
-                )
+                    }
+                } else {
+                    Dialog(onDismissRequest = { fullScreen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+                        Box(Modifier.fillMaxSize().background(Color.Black)) {
+                            AndroidView(factory = { ctx -> PlayerView(ctx).apply {
+                                this.player = player; useController = true; controllerAutoShow = true
+                                resizeMode = resizeMode
+                            } }, update = { it.player = player; it.resizeMode = resizeMode }, modifier = Modifier.fillMaxSize())
+                            Text("Exit full screen", color = Color.White, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.align(Alignment.TopEnd).padding(18.dp)
+                                    .clip(RoundedCornerShape(12.dp)).background(Color.DarkGray)
+                                    .clickable { fullScreen = false }.padding(12.dp))
+                        }
+                    }
+                }
                 Spacer(Modifier.height(9.dp))
                 Text(video.name, color = tokens.textPrimary, style = IceType.songTitle,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -301,10 +419,30 @@ fun VideoLibraryScreen() {
                         player.seekTo(0L)
                         player.play()
                     })
+                    IceChip("Next", selected = false, onClick = {
+                        if (player.hasNextMediaItem()) player.seekToNextMediaItem()
+                    })
                     IceChip("Fit", selected = resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT,
                         onClick = { resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT })
                     IceChip("Fill", selected = resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
                         onClick = { resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM })
+                    IceChip("Full screen", selected = fullScreen, onClick = { fullScreen = true })
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.padding(top = 7.dp)) {
+                    IceChip("Audio tracks", selected = false, onClick = {
+                        runCatching { TrackSelectionDialogBuilder(context, "Audio tracks", player, C.TRACK_TYPE_AUDIO).build().show() }
+                    })
+                    IceChip("Subtitles", selected = subtitleUri != null, onClick = {
+                        runCatching { TrackSelectionDialogBuilder(context, "Subtitle tracks", player, C.TRACK_TYPE_TEXT).build().show() }
+                    })
+                    IceChip("Add SRT/VTT", selected = false, onClick = {
+                        subtitlePicker.launch(arrayOf("text/*", "application/x-subrip", "application/octet-stream"))
+                    })
+                    IceChip("PiP", selected = false, onClick = {
+                        if (Build.VERSION.SDK_INT >= 26 && activity != null) {
+                            runCatching { activity.enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build()) }
+                        }
+                    })
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.padding(top = 7.dp)) {
                     Text("Speed", color = tokens.textSecondary, style = IceType.metadata,
@@ -316,7 +454,7 @@ fun VideoLibraryScreen() {
                         })
                     }
                 }
-                Text("Use the player settings button for available audio and subtitle tracks.",
+                Text("Double-tap left/right to jump 10 seconds. Swipe horizontally to seek; swipe vertically on the left for brightness and right for volume.",
                     color = tokens.textTertiary, style = IceType.caption,
                     modifier = Modifier.padding(top = 5.dp))
             }
@@ -365,10 +503,12 @@ fun VideoLibraryScreen() {
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
                             .background(tokens.surface).clickable {
                                 selected = video
-                                player.setMediaItem(MediaItem.fromUri(video.uri))
-                                player.prepare()
+                                VideoPlaybackManager.recordHistory(context, video.uri)
+                                val startIndex = videos.indexOfFirst { it.uri == video.uri }.coerceAtLeast(0)
+                                val queue = videos.drop(startIndex).map { MediaItem.fromUri(it.uri) }
                                 val resume = VideoPlaybackManager.resumePosition(context, video.uri)
-                                if (resume > 0L && resume < video.durationMs) player.seekTo(resume)
+                                player.setMediaItems(queue, 0, resume.coerceAtLeast(0L))
+                                player.prepare()
                                 player.playWhenReady = true
                             }.padding(13.dp),
                         verticalAlignment = Alignment.CenterVertically

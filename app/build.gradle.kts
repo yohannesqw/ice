@@ -13,8 +13,8 @@ android {
         applicationId = "com.pro.ice"
         minSdk = 26
         targetSdk = 36
-        versionCode = 23
-        versionName = "2.17.0"
+        versionCode = 24
+        versionName = "2.17.1"
         // yt-dlp ships native Python/ffmpeg; phone ABIs only to limit size.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }

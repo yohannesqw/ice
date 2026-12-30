@@ -1240,7 +1240,7 @@ private val DiscoveryGenres = listOf(
 )
 
 private enum class DiscoveryTab(val label: String) {
-    All("All"), Songs("Songs"), Artists("Artists"), Albums("Albums")
+    ForYou("For You"), All("All"), Songs("Songs"), Artists("Artists"), Albums("Albums")
 }
 
 @Composable
@@ -1298,9 +1298,12 @@ fun DiscoverScreen(
     val tokens = LocalIce.current
     val scope = rememberCoroutineScope()
     var query by remember(initialQuery) { mutableStateOf(initialQuery) }
-    var tab by remember { mutableStateOf(DiscoveryTab.All) }
+    var tab by remember { mutableStateOf(DiscoveryTab.ForYou) }
     var loading by remember { mutableStateOf(false) }
     var tracks by remember { mutableStateOf<List<OnlineTrack>>(emptyList()) }
+    var personalizedTracks by remember { mutableStateOf<List<OnlineTrack>>(emptyList()) }
+    var globalTracks by remember { mutableStateOf<List<OnlineTrack>>(emptyList()) }
+    var tasteArtists by remember { mutableStateOf<List<String>>(emptyList()) }
     var errors by remember { mutableStateOf<List<String>>(emptyList()) }
     var searched by remember { mutableStateOf(false) }
     var recents by remember { mutableStateOf(IcePrefs.discoverySearches(context)) }
@@ -1338,10 +1341,47 @@ fun DiscoverScreen(
         }
     }
 
+    fun loadForYou() {
+        loading = true
+        searched = true
+        tab = DiscoveryTab.ForYou
+        searchJob?.cancel()
+        searchJob = scope.launch {
+            val artists = withContext(Dispatchers.IO) {
+                runCatching {
+                    IceDatabase.get(context).dao().listeningEvents()
+                        .takeLast(250)
+                        .groupBy { it.artist.trim() }
+                        .filterKeys { it.isNotBlank() && !it.equals("unknown artist", true) }
+                        .entries.sortedByDescending { entry ->
+                            entry.value.sumOf { it.listenedMs.coerceAtLeast(0L) }
+                        }.take(3).map { it.key }
+                }.getOrDefault(emptyList())
+            }
+            tasteArtists = artists
+            val globalJob = scope.async { MusicDiscoveryRepository.search("global trending music", 24) }
+            val personalJobs = artists.take(2).map { artist ->
+                scope.async { MusicDiscoveryRepository.search(artist, 12) }
+            }
+            val globalResult = runCatching { globalJob.await() }.getOrNull()
+            val personalResults = personalJobs.mapNotNull { job -> runCatching { job.await() }.getOrNull() }
+            globalTracks = globalResult?.tracks.orEmpty()
+            personalizedTracks = personalResults.flatMap { it.tracks }
+                .distinctBy { it.key }
+                .sortedWith(compareByDescending<OnlineTrack> { track ->
+                    artists.indexOfFirst { it.equals(track.artist, true) }.let { if (it < 0) 99 else it }
+                })
+            tracks = (personalizedTracks + globalTracks).distinctBy { it.key }
+            errors = (listOfNotNull(globalResult) + personalResults).flatMap { it.providerErrors }.distinct()
+            loading = false
+        }
+    }
+
     fun runSearch(raw: String) {
         val typed = raw.trim()
         val q = typed.ifBlank { recents.firstOrNull() ?: "global trending music" }
         query = typed
+        tab = DiscoveryTab.All
         loading = true
         searched = true
         if (typed.isNotEmpty()) {
@@ -1359,7 +1399,7 @@ fun DiscoverScreen(
 
     LaunchedEffect(initialQuery) {
         DownloadStore.init(context)
-        if (!searched || initialQuery.isNotBlank()) runSearch(initialQuery)
+        if (initialQuery.isNotBlank()) runSearch(initialQuery) else loadForYou()
     }
     LaunchedEffect(status) {
         if (status != null) {
@@ -1506,7 +1546,9 @@ fun DiscoverScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             DiscoveryTab.entries.forEach { item ->
-                IceChip(item.label, selected = tab == item, onClick = { tab = item })
+                IceChip(item.label, selected = tab == item, onClick = {
+                    if (item == DiscoveryTab.ForYou) loadForYou() else tab = item
+                })
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -1549,6 +1591,88 @@ fun DiscoverScreen(
                 actionLabel = "Retry",
                 onAction = { runSearch(query) }
             )
+            tab == DiscoveryTab.ForYou -> {
+                LazyColumn(
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        start = 14.dp, end = 14.dp, top = 6.dp, bottom = 30.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    item {
+                        GlassSurface(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 5.dp),
+                            shape = RoundedCornerShape(20.dp), strong = true
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(15.dp)) {
+                                Text("YOUR GLOBAL MIX", color = tokens.accent, style = IceType.caption)
+                                Text("A blend of your taste and worldwide discoveries", color = tokens.textPrimary,
+                                    style = IceType.songTitle)
+                                Text(
+                                    if (tasteArtists.isEmpty()) "Building your feed from global discoveries. Play more music to personalize it."
+                                    else "Inspired by ${tasteArtists.take(2).joinToString(" · ")}",
+                                    color = tokens.textSecondary, style = IceType.metadata
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
+                                    IceChip("Refresh feed", selected = false, onClick = { loadForYou() })
+                                    IceChip("Global trending", selected = false, onClick = { runSearch("global trending music") })
+                                }
+                            }
+                        }
+                    }
+                    if (personalizedTracks.isNotEmpty()) {
+                        item {
+                            Text("PICKED FROM YOUR TASTE", color = tokens.textTertiary, style = IceType.caption,
+                                modifier = Modifier.padding(start = 8.dp, top = 10.dp, bottom = 2.dp))
+                        }
+                        items(personalizedTracks.take(12), key = { "personal:${it.key}" }) { track ->
+                            val task = tasks.firstOrNull { it.trackKey == track.key && it.status !in setOf(DownloadStatus.Cancelled, DownloadStatus.Failed) }
+                            OnlineTrackRow(track, task, previewKey == track.key, previewPlaying && previewKey == track.key,
+                                onPreview = {
+                                    if (previewKey == track.key) {
+                                        if (previewPlayer.isPlaying) previewPlayer.pause() else previewPlayer.play()
+                                    } else if (!track.previewUrl.isNullOrBlank()) {
+                                        onPreviewStart(); previewKey = track.key
+                                        previewPlayer.setMediaItem(MediaItem.fromUri(track.previewUrl!!)); previewPlayer.prepare(); previewPlayer.play()
+                                    } else if (track.providerId == YtDlpCore.PROVIDER_ID && track.downloadUrl != null) {
+                                        onPreviewStart(); previewKey = track.key; status = "Resolving preview…"
+                                        resolveJob?.cancel(); resolveJob = scope.launch {
+                                            runCatching { YtDlp.streamUrl(track.downloadUrl) }.onSuccess { stream ->
+                                                previewPlayer.setMediaItem(MediaItem.fromUri(stream)); previewPlayer.prepare(); previewPlayer.play()
+                                            }.onFailure { previewKey = null; status = "Preview unavailable" }
+                                        }
+                                    } else status = "Preview not available"
+                                },
+                                onDownload = { status = DownloadManager.enqueue(context, track) },
+                                onOpenDownloads = { showDownloads = true })
+                        }
+                    }
+                    item {
+                        Text("WORLDWIDE TRENDING", color = tokens.textTertiary, style = IceType.caption,
+                            modifier = Modifier.padding(start = 8.dp, top = 12.dp, bottom = 2.dp))
+                    }
+                    items(globalTracks.take(24), key = { "global:${it.key}" }) { track ->
+                        val task = tasks.firstOrNull { it.trackKey == track.key && it.status !in setOf(DownloadStatus.Cancelled, DownloadStatus.Failed) }
+                        OnlineTrackRow(track, task, previewKey == track.key, previewPlaying && previewKey == track.key,
+                            onPreview = {
+                                val url = track.previewUrl
+                                if (previewKey == track.key) {
+                                    if (previewPlayer.isPlaying) previewPlayer.pause() else previewPlayer.play()
+                                } else if (url != null) {
+                                    onPreviewStart(); previewPlayer.setMediaItem(MediaItem.fromUri(url)); previewPlayer.prepare(); previewPlayer.play(); previewKey = track.key
+                                } else if (track.providerId == YtDlpCore.PROVIDER_ID && track.downloadUrl != null) {
+                                    onPreviewStart(); previewKey = track.key; status = "Resolving preview…"
+                                    resolveJob?.cancel(); resolveJob = scope.launch {
+                                        runCatching { YtDlp.streamUrl(track.downloadUrl) }.onSuccess { stream ->
+                                            previewPlayer.setMediaItem(MediaItem.fromUri(stream)); previewPlayer.prepare(); previewPlayer.play()
+                                        }.onFailure { previewKey = null; status = "Preview unavailable" }
+                                    }
+                                } else status = "Preview not available"
+                            },
+                            onDownload = { status = DownloadManager.enqueue(context, track) },
+                            onOpenDownloads = { showDownloads = true })
+                    }
+                }
+            }
             tab == DiscoveryTab.Artists -> {
                 val artists = tracks.groupBy { it.artist }
                     .entries.sortedByDescending { it.value.size }
