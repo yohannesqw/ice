@@ -1,0 +1,64 @@
+name: ICE 2.16.0 Android Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test ICE
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Restore persistent debug signing key (optional)
+        env:
+          KEYSTORE_B64: ${{ secrets.ICE_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            mkdir -p "$GITHUB_WORKSPACE/signing"
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$GITHUB_WORKSPACE/signing/ice-debug.keystore"
+          fi
+
+      - name: Verify project layout
+        working-directory: ./icecheck
+        run: |
+          test -f settings.gradle.kts
+          test -f app/build.gradle.kts
+          test -f app/src/main/java/com/pro/ice/VideoPlayer.kt
+
+      - name: Build debug APK
+        working-directory: ./icecheck
+        env:
+          JAMENDO_CLIENT_ID: ${{ secrets.JAMENDO_CLIENT_ID }}
+        run: gradle --no-daemon clean assembleDebug -PJAMENDO_CLIENT_ID="$JAMENDO_CLIENT_ID" --stacktrace
+
+      - name: Run unit tests
+        working-directory: ./icecheck
+        env:
+          JAMENDO_CLIENT_ID: ${{ secrets.JAMENDO_CLIENT_ID }}
+        run: gradle --no-daemon testDebugUnitTest -PJAMENDO_CLIENT_ID="$JAMENDO_CLIENT_ID" --stacktrace
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ICE-2.16.0-debug-APK
+          path: icecheck/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
