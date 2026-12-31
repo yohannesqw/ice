@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ICE</string>
+    <string name="widget_description">Control ICE playback from your home screen</string>
+    <string name="widget_desc_compact">Compact player with artwork and transport controls</string>
+    <string name="widget_desc_medium">Player with artwork, progress and favorite</string>
+    <string name="widget_desc_large">Large player with shuffle, repeat, lyrics and queue shortcuts</string>
+    <string name="widget_desc_lyrics">Synchronized lyrics in deep-blue liquid crystal glass</string>
+    <string name="widget_desc_artwork">Album artwork with play and progress</string>
+    <string name="widget_desc_playlist">Pin a playlist or Favorites and play it instantly</string>
+    <string name="widget_desc_minimal">Minimal monochrome-friendly player</string>
+    <string name="widget_desc_visualizer">Progress waveform with playback controls</string>
+    <string name="widget_desc_lyrics_only">Lyrics only — current line with optional surrounding lines</string>
+</resources>
